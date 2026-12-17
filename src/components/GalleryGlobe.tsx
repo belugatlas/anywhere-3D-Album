@@ -2,6 +2,7 @@ import { Suspense, useRef, useEffect, useState, useCallback } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
+  AlertCircle,
   ChevronDown,
   ChevronUp,
   Compass,
@@ -12,6 +13,7 @@ import {
   Plus,
   RotateCcw,
   Sun,
+  X,
 } from 'lucide-react';
 import Globe from './Globe';
 import {
@@ -91,6 +93,7 @@ export default function GalleryGlobe({
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [cameraZDisplay, setCameraZDisplay] = useState(DEFAULT_CAMERA_Z);
   const [contextLost, setContextLost] = useState(false);
+  const [quotaNotice, setQuotaNotice] = useState<string | null>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
 
   const activePreset = detectActivePreset(cameraZDisplay, isMobile);
@@ -267,6 +270,7 @@ export default function GalleryGlobe({
                 onSelect={handleCardSelect}
                 onHover={(info) => setTooltipInfo(parseLocationTitle(info))}
                 onHoverOut={() => setTooltipInfo(null)}
+                onQuotaNotice={(msg) => setQuotaNotice((prev) => prev || msg)}
               />
             </Suspense>
           </Canvas>
@@ -310,6 +314,25 @@ export default function GalleryGlobe({
           </button>
         </div>
       </header>
+
+      {/* Quota / Billing Notice Banner (only shown when Gemini API reports quota/paid-key error) */}
+      {quotaNotice && (
+        <div
+          role="status"
+          className="pointer-events-auto absolute top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 max-w-[92vw] sm:max-w-xl px-4 py-2.5 rounded-xl border border-amber-500/35 bg-white/95 dark:bg-[#0B1834]/95 text-slate-800 dark:text-blue-100 shadow-lg text-xs"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 text-amber-500 dark:text-amber-300" />
+          <span className="leading-snug">{quotaNotice}</span>
+          <button
+            type="button"
+            onClick={() => setQuotaNotice(null)}
+            aria-label="Dismiss notice"
+            className="p-1 rounded-md text-slate-500 hover:text-slate-900 dark:text-blue-200 dark:hover:text-white shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Collapsible Bottom Spatial Control Dock */}
       <div className="pointer-events-none absolute bottom-4 left-0 right-0 z-20 flex flex-col items-center px-3">

@@ -34,6 +34,7 @@ export default function LocationDetailsScreen({
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [isVideoLoading, setIsVideoLoading] = useState(false);
   const [videoError, setVideoError] = useState(false);
+  const [videoErrorMessage, setVideoErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -74,11 +75,14 @@ export default function LocationDetailsScreen({
         });
 
         const contentType = response.headers.get('content-type') || '';
-        if (!response.ok || !contentType.includes('application/json')) {
-          throw new Error(`Video generation failed (${response.status})`);
+        const parsedResult = contentType.includes('application/json')
+          ? await response.json().catch(() => null)
+          : null;
+        if (!response.ok || !parsedResult) {
+          throw new Error(parsedResult?.error || `Video generation failed (${response.status})`);
         }
 
-        const result = await response.json();
+        const result = parsedResult;
         if (!result?.success || !result?.fileId) {
           throw new Error(result?.error || 'Failed to start video generation');
         }
@@ -164,7 +168,9 @@ export default function LocationDetailsScreen({
         }, 5000);
       } catch (e) {
         if ((e as any)?.name === 'AbortError' || !isMounted) return;
-        console.warn('Video generation unavailable for location:', e);
+        const msg = e instanceof Error ? e.message : 'Live video preview unavailable.';
+        console.warn('Video generation unavailable for location:', msg);
+        setVideoErrorMessage(msg);
         setVideoError(true);
         setIsVideoLoading(false);
       }
@@ -248,7 +254,7 @@ export default function LocationDetailsScreen({
                 <div className="absolute bottom-4 left-4 right-4 bg-slate-900/85 dark:bg-[#050C1D]/90 border border-slate-700 dark:border-blue-400/25 rounded-lg px-3.5 py-2.5 flex items-center gap-2.5 text-white dark:text-blue-100">
                   <AlertCircle className="w-4 h-4 shrink-0 text-sky-300" />
                   <p className="font-sans text-xs">
-                    Live video preview unavailable; displaying captured landmark frame.
+                    {videoErrorMessage || 'Live video preview unavailable; displaying captured landmark frame.'}
                   </p>
                 </div>
               )}

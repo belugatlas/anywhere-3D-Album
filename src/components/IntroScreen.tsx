@@ -132,8 +132,22 @@ export default function IntroScreen({ theme, onToggleTheme, onStart }: IntroScre
   };
 
   const handleUseDemoPortrait = () => {
-    const demoUrl = createDeterministicDemoPortraitDataUrl();
-    setPreviewUrl(demoUrl);
+    const svgUrl = createDeterministicDemoPortraitDataUrl();
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 640;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, 480, 640);
+        setPreviewUrl(canvas.toDataURL('image/jpeg', 0.88));
+      } else {
+        setPreviewUrl(svgUrl);
+      }
+    };
+    img.onerror = () => setPreviewUrl(svgUrl);
+    img.src = svgUrl;
   };
 
   return (

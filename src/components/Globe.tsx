@@ -17,6 +17,7 @@ interface GlobeProps {
   onSelect: (image: string, location: string, info: string) => void;
   onHover?: (info: string) => void;
   onHoverOut?: () => void;
+  onQuotaNotice?: (message: string) => void;
 }
 
 export default function Globe({
@@ -30,6 +31,7 @@ export default function Globe({
   onSelect,
   onHover,
   onHoverOut,
+  onQuotaNotice,
 }: GlobeProps) {
   const groupRef = useRef<THREE.Group>(null);
 
@@ -86,6 +88,7 @@ export default function Globe({
           }}
           onHover={onHover}
           onHoverOut={onHoverOut}
+          onQuotaNotice={onQuotaNotice}
         />
       ))}
     </group>

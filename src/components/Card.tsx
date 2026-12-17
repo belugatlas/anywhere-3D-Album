@@ -14,6 +14,7 @@ interface CardProps {
   onSelect: (image: string, location: string, info: string) => void;
   onHover?: (info: string) => void;
   onHoverOut?: () => void;
+  onQuotaNotice?: (message: string) => void;
 }
 
 const MAX_CONCURRENT_CARD_GENERATIONS = 3;
@@ -216,6 +217,7 @@ export default function Card({
   onSelect,
   onHover,
   onHoverOut,
+  onQuotaNotice,
 }: CardProps) {
   const groupRef = useRef<THREE.Group>(null);
   const { invalidate } = useThree();
@@ -301,6 +303,31 @@ export default function Card({
           return;
         }
 
+        const contentType = res.headers.get('content-type') || '';
+        const parsedBody = contentType.includes('application/json')
+          ? await res.json().catch(() => null)
+          : null;
+
+        if (
+          res.status === 429 &&
+          (parsedBody?.code === 'QUOTA_EXCEEDED' || parsedBody?.paidKeyRequired)
+        ) {
+          apiGenerationBlocked = true;
+          if (typeof parsedBody?.error === 'string' && parsedBody.error) {
+            onQuotaNotice?.(parsedBody.error);
+          }
+          const resolvedLoc =
+            typeof parsedBody?.location === 'string' && parsedBody.location
+              ? parsedBody.location
+              : defaultLocation;
+          const resolvedInf =
+            typeof parsedBody?.info === 'string' && parsedBody.info
+              ? parsedBody.info
+              : buildFallbackInfo(resolvedLoc);
+          applyFallbackCard(resolvedLoc, resolvedInf);
+          return;
+        }
+
         if (res.status === 429) {
           const rawRetry = res.headers.get('retry-after');
           let retryMs = 4000;
@@ -321,8 +348,7 @@ export default function Card({
           );
         }
 
-        const contentType = res.headers.get('content-type') || '';
-        if (!res.ok || !contentType.includes('application/json')) {
+        if (!res.ok || !parsedBody) {
           if (!loggedFallbackWarning) {
             loggedFallbackWarning = true;
             console.warn(`Card generation returned HTTP ${res.status}; using fallback card.`);
@@ -331,7 +357,7 @@ export default function Card({
           return;
         }
 
-        const data = await res.json();
+        const data = parsedBody;
         if (!active) return;
 
         const resolvedLocation =

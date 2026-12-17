@@ -3,6 +3,7 @@ import express from "express";
 import fs from "fs";
 import path from "path";
 import { GoogleGenAI } from "@google/genai";
+import { classifyGeminiError, GeminiErrorClassification } from "./src/utils/geminiErrors";
 
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32);
 
@@ -571,6 +572,45 @@ async function startServer() {
     next();
   });
 
+  const modelCooldowns = {
+    image: { untilMs: 0, classification: null as GeminiErrorClassification | null, keySig: "" },
+    text: { untilMs: 0, classification: null as GeminiErrorClassification | null, keySig: "" },
+    video: { untilMs: 0, classification: null as GeminiErrorClassification | null, keySig: "" },
+  };
+
+  function getCurrentKeySignature(): string {
+    const k = (process.env.GEMINI_API_KEY || "").trim();
+    if (!k) return "";
+    return crypto.createHash("sha256").update(k).digest("hex").slice(0, 12);
+  }
+
+  function getActiveCooldown(kind: "image" | "text" | "video"): GeminiErrorClassification | null {
+    const entry = modelCooldowns[kind];
+    const sig = getCurrentKeySignature();
+    if (entry.keySig !== sig) {
+      entry.untilMs = 0;
+      entry.classification = null;
+      entry.keySig = sig;
+      return null;
+    }
+    if (entry.untilMs > Date.now() && entry.classification) {
+      return entry.classification;
+    }
+    return null;
+  }
+
+  function recordCooldown(kind: "image" | "text" | "video", classification: GeminiErrorClassification) {
+    const sig = getCurrentKeySignature();
+    const entry = modelCooldowns[kind];
+    const shouldLog = entry.untilMs <= Date.now() || entry.keySig !== sig;
+    entry.keySig = sig;
+    entry.untilMs = Date.now() + classification.cooldownMs;
+    entry.classification = classification;
+    if (shouldLog) {
+      console.warn(`[Gemini ${kind}] ${classification.code} (${classification.status}): ${classification.userMessage}`);
+    }
+  }
+
   app.post("/api/generate-location", async (req, res) => {
     const ownerKey = requireClientKey(req);
     if (!ownerKey) {
@@ -600,7 +640,22 @@ async function startServer() {
       let finalBase64 = "";
       let info = buildFallbackMarkdown(location);
 
+      const activeImageCooldown = getActiveCooldown("image");
+      if (activeImageCooldown) {
+        res.setHeader("Retry-After", String(Math.ceil(activeImageCooldown.cooldownMs / 1000)));
+        res.status(activeImageCooldown.status).json({
+          success: false,
+          code: activeImageCooldown.code,
+          paidKeyRequired: activeImageCooldown.paidKeyRequired,
+          error: activeImageCooldown.userMessage,
+          location,
+          info,
+        });
+        return;
+      }
+
       if (process.env.GEMINI_API_KEY) {
+        let imageError: GeminiErrorClassification | null = null;
         try {
           const parts: any[] = [
             {
@@ -626,18 +681,23 @@ async function startServer() {
             },
           });
 
-          const infoPromise = ai.models.generateContent({
-            model: "gemini-3.1-flash-lite",
-            contents: buildLocationInfoPrompt(location),
-          });
+          const activeTextCooldown = getActiveCooldown("text");
+          const infoPromise = activeTextCooldown
+            ? Promise.resolve(null)
+            : ai.models.generateContent({
+                model: "gemini-3.5-flash-lite",
+                contents: buildLocationInfoPrompt(location),
+              });
 
           const [imageResponse, infoResponse] = await Promise.all([
             imagePromise.catch((e: any) => {
-              console.error("Image GenAI Error:", e);
+              imageError = classifyGeminiError(e);
+              recordCooldown("image", imageError);
               return null;
             }),
             infoPromise.catch((e: any) => {
-              console.error("Text GenAI Error:", e);
+              const textErr = classifyGeminiError(e);
+              recordCooldown("text", textErr);
               return null;
             }),
           ]);
@@ -656,8 +716,32 @@ async function startServer() {
           if (safeInfoText) {
             info = safeInfoText;
           }
+
+          if (!finalBase64 && imageError) {
+            const errInfo = imageError as GeminiErrorClassification;
+            res.setHeader("Retry-After", String(Math.ceil(errInfo.cooldownMs / 1000)));
+            res.status(errInfo.status).json({
+              success: false,
+              code: errInfo.code,
+              paidKeyRequired: errInfo.paidKeyRequired,
+              error: errInfo.userMessage,
+              location,
+              info,
+            });
+            return;
+          }
         } catch (e) {
-          console.error("GenAI Error:", e);
+          const classified = classifyGeminiError(e);
+          recordCooldown("image", classified);
+          res.status(classified.status).json({
+            success: false,
+            code: classified.code,
+            paidKeyRequired: classified.paidKeyRequired,
+            error: classified.userMessage,
+            location,
+            info,
+          });
+          return;
         }
       }
 
@@ -702,17 +786,18 @@ async function startServer() {
         res.status(400).json({ info: "Unknown location." });
         return;
       }
-      if (!process.env.GEMINI_API_KEY) {
+      if (!process.env.GEMINI_API_KEY || getActiveCooldown("text")) {
         res.json({ info: buildFallbackMarkdown(rawLocation) });
         return;
       }
       const response = await ai.models.generateContent({
-        model: "gemini-3.1-flash-lite",
+        model: "gemini-3.5-flash-lite",
         contents: buildLocationInfoPrompt(rawLocation),
       });
       res.json({ info: extractSafeText(response) || buildFallbackMarkdown(rawLocation) });
     } catch (e) {
-      console.error("Location info error:", e);
+      const textErr = classifyGeminiError(e);
+      recordCooldown("text", textErr);
       const rawLocation = typeof req.body?.location === "string" ? req.body.location.trim() : "";
       res.json({
         info: LOCATION_SET.has(rawLocation)
@@ -747,6 +832,18 @@ async function startServer() {
     try {
       if (!process.env.GEMINI_API_KEY) {
         res.status(500).json({ success: false, error: "Service is not configured." });
+        return;
+      }
+
+      const activeVideoCooldown = getActiveCooldown("video");
+      if (activeVideoCooldown) {
+        res.setHeader("Retry-After", String(Math.ceil(activeVideoCooldown.cooldownMs / 1000)));
+        res.status(activeVideoCooldown.status).json({
+          success: false,
+          code: activeVideoCooldown.code,
+          paidKeyRequired: activeVideoCooldown.paidKeyRequired,
+          error: activeVideoCooldown.userMessage,
+        });
         return;
       }
 
@@ -791,12 +888,16 @@ async function startServer() {
 
       res.json({ success: true, fileId });
     } catch (e: any) {
-      console.error("Error generating video:", e);
-      const status = Number(e?.status ?? e?.code) === 429 ? 429 : 500;
-      if (status === 429) res.setHeader("Retry-After", "10");
-      res.status(status).json({
+      const classified = classifyGeminiError(e);
+      recordCooldown("video", classified);
+      if (classified.status === 429) {
+        res.setHeader("Retry-After", String(Math.ceil(classified.cooldownMs / 1000)));
+      }
+      res.status(classified.status).json({
         success: false,
-        error: status === 429 ? "Video generation quota reached. Please try again shortly." : "Failed to generate video.",
+        code: classified.code,
+        paidKeyRequired: classified.paidKeyRequired,
+        error: classified.userMessage,
       });
     } finally {
       release();
@@ -948,16 +1049,16 @@ async function startServer() {
     }
   });
 
-  const isProductionRuntime = (): boolean =>
-    process.env.NODE_ENV === "production" ||
-    Boolean((process.env.K_SERVICE || "").trim()) ||
-    Boolean((process.env.APP_URL || "").trim());
+  const distPath = path.join(process.cwd(), "dist");
+  const distIndexPath = path.join(distPath, "index.html");
+  const shouldServeStaticDist =
+    process.env.NODE_ENV === "production" && fs.existsSync(distIndexPath);
 
   app.use("/api", (_req: any, res: any) => {
     res.status(404).json({ error: "API endpoint not found." });
   });
 
-  if (!isProductionRuntime()) {
+  if (!shouldServeStaticDist) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -965,10 +1066,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath, { dotfiles: "ignore" }));
     app.get("*", (_req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
+      res.sendFile(distIndexPath);
     });
   }
 
